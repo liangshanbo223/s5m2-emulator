@@ -419,13 +419,20 @@ static const uint32_t s5m2_rtos_tramp[] = {
 #define S5M2_VMI0_MASK        0x11
 #define S5M2_SGVHD_ENABLE     0x160
 #define S5M2_SGVHD_STATUS     0x164
+#define S5M2_VHDSGCTL         0x168
+#define S5M2_SG_SET           0x170
+#define S5M2_SG_VADDR         0x180
 #define S5M2_SEN_G_STATUS     0x1a0
 #define S5M2_SG_VD_MASK       0x01010101U
 #define S5M2_SG_VD_INTID      0xb5
 #define S5M2_SG_REFRESH_HZ    60
 #define S5M2_SG_PERIOD_NS     (NANOSECONDS_PER_SECOND / S5M2_SG_REFRESH_HZ)
 #define S5M2_SG_VDOCYC        0x18
+#define S5M2_SG_VDOW          0x1c
 #define S5M2_SG_HDOCYC        0x28
+#define S5M2_SG_CTL1          0x0c
+#define S5M2_SG_CTL4          0x58
+#define S5M2_SG_VDOWCYC       0x5c
 #define S5M2_SSG_MAX_CHANNELS 8
 #define S5M2_SSG_MAX_STRIDE  0x200
 #define S5M2_SSG_DELAY_TRIGGER 0x6400
@@ -1548,6 +1555,19 @@ typedef struct S5M2VmiCompare {
     bool configured, fired;
 } S5M2VmiCompare;
 
+typedef struct S5M2SgEdge {
+    QEMUTimer event;
+    struct S5M2SensorTiming *timing;
+    unsigned channel;
+    bool falling;
+} S5M2SgEdge;
+
+typedef struct S5M2SgSignal {
+    S5M2SgEdge edges[2];
+    unsigned delay_lines;
+    bool select_falling;
+} S5M2SgSignal;
+
 typedef struct S5M2SensorTiming {
     MemoryRegion mmio;
     QEMUTimer frame;
@@ -1555,6 +1575,8 @@ typedef struct S5M2SensorTiming {
     struct S5M2MachineState *machine;
     int64_t frame_start_ns;
     S5M2VmiCompare vmi[2];
+    S5M2SgSignal sg[4];
+    bool invert_sg_test;
     uint32_t regs[S5M2_SENTOP_SIZE / sizeof(uint32_t)];
     uint32_t running;
 } S5M2SensorTiming;
@@ -3616,16 +3638,67 @@ static void s5m2_sensor_update_timer(S5M2SensorTiming *timing)
 
 static void s5m2_tdnr_frame(S5M2Tdnr *tdnr);
 
+static void s5m2_sg_edge(void *opaque)
+{
+    S5M2SgEdge *edge = opaque;
+    S5M2SensorTiming *timing = edge->timing;
+    uint32_t flag = BIT(8 * edge->channel);
+
+    if (timing->sg[edge->channel].select_falling == edge->falling &&
+        (timing->running & timing->regs[S5M2_SGVHD_ENABLE / 4] & flag)) {
+        timing->regs[S5M2_SGVHD_STATUS / 4] |= flag;
+        s5m2_sensor_update_irq(timing);
+    }
+}
+
+static void s5m2_sg_pulse(S5M2SensorTiming *timing, unsigned channel,
+                          int64_t origin)
+{
+    S5M2SensorBank *bank = &timing->machine->sensor_banks[0];
+    uint32_t *regs = &bank->regs[channel * bank->stride / 4];
+    S5M2SgSignal *sg = &timing->sg[channel];
+    uint64_t lines = regs[S5M2_SG_VDOCYC / 4] & 0xffffff;
+    unsigned columns = regs[S5M2_SG_HDOCYC / 4] & 0x3fff;
+    uint64_t period = lines * columns;
+    uint64_t width = (regs[S5M2_SG_VDOW / 4] & 0x1ff) * columns;
+    uint64_t position = sg->delay_lines * columns;
+    bool first_falls = !!(regs[S5M2_SG_CTL1 / 4] & BIT(16)) ^ timing->invert_sg_test;
+
+    if (regs[S5M2_SG_CTL4 / 4] & BIT(8)) {
+        width = regs[S5M2_SG_VDOWCYC / 4] & 0x1ff;
+    }
+    if (!period || !width || width >= period) {
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(sg->edges); i++) {
+        S5M2SgEdge *edge = &sg->edges[i];
+
+        edge->falling = i ? !first_falls : first_falls;
+        timer_mod(&edge->event,
+                  origin + (position % period) * S5M2_SG_PERIOD_NS / period);
+        position += width;
+    }
+}
+
 /* SG supplies vertical events at the sensor cadence. */
 static void s5m2_sensor_frame(void *opaque)
 {
     S5M2MachineState *s = opaque;
     S5M2SensorTiming *timing = &s->sensor_timing;
     uint32_t active = timing->running & timing->regs[S5M2_SGVHD_ENABLE / 4];
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    timing->regs[S5M2_SGVHD_STATUS / 4] |= active;
+    if (s->tdnr.ram) {
+        for (unsigned i = 0; i < ARRAY_SIZE(timing->sg); i++) {
+            if (timing->running & BIT(8 * i)) {
+                s5m2_sg_pulse(timing, i, now);
+            }
+        }
+    } else {
+        timing->regs[S5M2_SGVHD_STATUS / 4] |= active;
+    }
     if (s->tdnr.ram && (timing->running & 1)) {
-        timing->frame_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        timing->frame_start_ns = now;
         for (unsigned i = 0; i < ARRAY_SIZE(timing->vmi); i++) {
             timing->vmi[i].fired = false;
             s5m2_vmi_schedule(&timing->vmi[i], timing->frame_start_ns);
@@ -3662,6 +3735,17 @@ static void s5m2_sensor_top_write(void *opaque, hwaddr offset, uint64_t value,
         break;
     }
     timing->regs[offset / 4] = value;
+    if (offset >= S5M2_SG_SET && offset < S5M2_SG_SET + 16 && (value & 1)) {
+        unsigned channel = (offset - S5M2_SG_SET) / 4;
+        unsigned shift = (channel % 2) * 16;
+        unsigned word = channel / 2;
+        S5M2SgSignal *sg = &timing->sg[channel];
+
+        sg->select_falling = extract32(timing->regs[S5M2_VHDSGCTL / 4 + word],
+                                       shift, 1);
+        sg->delay_lines = extract32(timing->regs[S5M2_SG_VADDR / 4 + word],
+                                    shift, 14);
+    }
     if (offset == S5M2_VMI0_SET || offset == S5M2_VMI0_SET + 4) {
         if (value & 1) {
             unsigned index = (offset - S5M2_VMI0_SET) / 4;
@@ -3704,6 +3788,14 @@ static void s5m2_sensor_reset(void *opaque)
 
     timer_del(&timing->frame);
     timing->frame_start_ns = -1;
+    for (unsigned i = 0; i < ARRAY_SIZE(timing->sg); i++) {
+        S5M2SgSignal *sg = &timing->sg[i];
+
+        sg->select_falling = false;
+        sg->delay_lines = 0;
+        timer_del(&sg->edges[0].event);
+        timer_del(&sg->edges[1].event);
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(timing->vmi); i++) {
         timer_del(&timing->vmi[i].event);
         timing->vmi[i].configured = false;
@@ -3750,10 +3842,16 @@ static void s5m2_ssg_write(void *opaque, hwaddr offset, uint64_t value,
         timing->running &= ~vd;
         if ((value & 3) == 1) {
             timing->running |= vd;
-        } else if (vd == 1) {
-            timing->frame_start_ns = -1;
-            for (unsigned i = 0; i < ARRAY_SIZE(timing->vmi); i++) {
-                timer_del(&timing->vmi[i].event);
+        } else {
+            S5M2SgSignal *sg = &timing->sg[offset / bank->stride];
+
+            timer_del(&sg->edges[0].event);
+            timer_del(&sg->edges[1].event);
+            if (vd == 1) {
+                timing->frame_start_ns = -1;
+                for (unsigned i = 0; i < ARRAY_SIZE(timing->vmi); i++) {
+                    timer_del(&timing->vmi[i].event);
+                }
             }
         }
         s5m2_sensor_update_timer(timing);
@@ -4516,6 +4614,7 @@ static void s5m2_create_sensor_banks(S5M2MachineState *s, MemoryRegion *sysmem)
 
     if (getenv("S5M2_SENSOR_SYNC")) {
         timing->machine = s;
+        timing->invert_sg_test = getenv("S5M2_TEST_SG_INVERT") != NULL;
         timer_init_ns(&timing->frame, QEMU_CLOCK_VIRTUAL,
                       s5m2_sensor_frame, s);
         for (unsigned i = 0; i < ARRAY_SIZE(timing->vmi); i++) {
@@ -4524,6 +4623,16 @@ static void s5m2_create_sensor_banks(S5M2MachineState *s, MemoryRegion *sysmem)
             cmp->timing = timing;
             cmp->flag = BIT(4 * i);
             timer_init_ns(&cmp->event, QEMU_CLOCK_VIRTUAL, s5m2_vmi_match, cmp);
+        }
+        for (unsigned i = 0; i < ARRAY_SIZE(timing->sg); i++) {
+            for (unsigned n = 0; n < ARRAY_SIZE(timing->sg[i].edges); n++) {
+                S5M2SgEdge *edge = &timing->sg[i].edges[n];
+
+                edge->timing = timing;
+                edge->channel = i;
+                timer_init_ns(&edge->event, QEMU_CLOCK_VIRTUAL,
+                              s5m2_sg_edge, edge);
+            }
         }
         timing->irq = qdev_get_gpio_in(DEVICE(&s->gic),
                                       S5M2_SG_VD_INTID - S5M2_GIC_INTERNAL);

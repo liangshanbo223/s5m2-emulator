@@ -237,6 +237,66 @@ def check_vmi(q, qmp, has_input):
     assert flags() == 0 and not irq()
 
 
+def check_sg_edges(q):
+    def status():
+        return q('readl 0x16000164')
+
+    def acknowledge(mask):
+        assert status() == mask
+        assert q('readl 0xd000214') & (1 << (181 % 32))
+        q(f'writel 0x16000164 {mask:#x}')
+        assert status() == 0
+        assert not (q('readl 0xd000214') & (1 << (181 % 32)))
+
+    for channel, polarity, width in ((0, 0, 25), (1, 1, 10)):
+        base = 0x16000800 + 0x100 * channel
+        for offset, value in ((0x0c, polarity << 16), (0x18, 100),
+                              (0x28, 50), (0x1c, width), (0, 1)):
+            q(f'writel {base + offset:#x} {value:#x}')
+    q('writel 0x16000168 0x10000')
+    q('writel 0x16000180 0x50000')  # Five-line SG1 IRQ delay.
+    q('writel 0x16000170 1')
+    q('writel 0x16000174 1')
+    q('writel 0x16000160 0x101')
+    q(f'clock_step {PERIOD_NS}')
+    acknowledge(1)
+    five, fifteen, twenty_five = (PERIOD_NS * n // 100 for n in (5, 15, 25))
+    q(f'clock_step {five - 1}')
+    assert status() == 0
+    q('clock_step 1')
+    acknowledge(0x100)
+    # Re-arm the opposite edges during this frame, as V3.7 does in its ISR.
+    q('writel 0x16000168 1')
+    q('writel 0x16000170 1')
+    q('writel 0x16000174 1')
+    q(f'clock_step {fifteen - five - 1}')
+    assert status() == 0
+    q('clock_step 1')
+    acknowledge(0x100)
+    q(f'clock_step {twenty_five - fifteen}')
+    acknowledge(1)
+
+    q('writel 0x16000900 0')
+    q('writel 0x16000858 0x100')  # Pulse width expressed in pixel clocks.
+    q('writel 0x1600085c 13')
+    q(f'clock_step {PERIOD_NS - twenty_five}')
+    assert status() == 0
+    cycle_width = PERIOD_NS * 13 // 5000
+    q(f'clock_step {cycle_width - 1}')
+    assert status() == 0
+    q('clock_step 1')
+    acknowledge(1)
+    q(f'clock_step {PERIOD_NS - cycle_width}')
+    q('writel 0x16000160 0')
+    q(f'clock_step {cycle_width}')
+    assert status() == 0, 'masked SG edge was delivered'
+    q('writel 0x16000160 1')
+    q(f'clock_step {PERIOD_NS - cycle_width}')
+    q('writel 0x16000800 0')
+    q(f'clock_step {PERIOD_NS}')
+    assert status() == 0, 'stopped SG generated an edge'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qemu', type=Path, default=DEFAULT_QEMU)
@@ -254,6 +314,9 @@ def main():
             (directory / f'{width}x{height}-p{pitch}.imcomp').write_bytes(b''.join(planes))
         dump = directory / 'dma.bin'
         replay = dict(env, S5M2_TDNR_FRAMES=tmp)
+        with machine(executable, directory, replay) as (q, qmp):
+            qmp('cont')
+            check_sg_edges(q)
         for settings, has_input in ((env, False), (replay, True)):
             with machine(executable, directory, settings) as (q, qmp):
                 qmp('cont')
