@@ -1,0 +1,12 @@
+sg-edges-a pos,neg,SenVd,TDNR,range 2000 2000 350 51 168
+ front flag23 callers Counter({'11d7f3210': 177, '11d7f2de4': 10, '11d7f2eb4': 7})
+states by edge [('11d7f3070', {'0': 1812, '1': 120, '8': 36, '4': 15, '5': 8, '2': 9}), ('11d7f32f0', {'0': 1923, '8': 38, '3': 19, '4': 7, '6': 3, '1': 9, '5': 1})]
+ host median us [('pn', 14607), ('np', 2975.0)]
+sg-edges-b pos,neg,SenVd,TDNR,range 2000 2000 468 152 18
+ front flag23 callers Counter({'11d7f2eb4': 80, '11d7f2de4': 47, '11d7f3210': 13})
+states by edge [('11d7f3070', {'0': 1712, '1': 84, '8': 138, '4': 5, '5': 54, '7': 7}), ('11d7f32f0', {'0': 1723, '8': 156, '3': 55, '4': 5, '6': 61})]
+ host median us [('pn', 1879.0), ('np', 15732)]
+sg-edges2-a pos,neg,SenVd,TDNR,range 1730 1730 89 15 45
+ front flag23 callers Counter({'11d7f3210': 47, '11d7f2eb4': 6, '11d7f2de4': 1})
+states by edge [('11d7f3070', {'0': 1624, '2': 5, '8': 21, '1': 62, '5': 7, '7': 5, '4': 6}), ('11d7f32f0', {'0': 1676, '1': 5, '8': 21, '3': 15, '6': 12, '5': 1})]
+ host median us [('pn', 14690), ('np', 2982.5)]

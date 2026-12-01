@@ -34,3 +34,5 @@
 在 `main` 上可用 `python3 emulator/tests/camera-ui.py --check-tdnr` 复现原厂帧完成检查。启动带 `S5M2_FW_TRACE=isp` 的开发配置后，使用 [QMP 观测命令](firmware-testing.md)记录拍摄前后的任务状态。
 
 `feat` 保留两个可分别检查的试验。一处把 W、I、D 接到白平衡、ISO 和显示键候选输入，仍需逐项以原厂菜单变化验收。另一处建模同步信号上下沿、脉宽、极性和延迟，并覆盖独立寄存器回归。`S5M2_TEST_SG_INVERT=1` 用于这个分支的极性对照。切回 `main` 对比时重新构建两个分支各自的 QEMU。请在同一份卡的副本、P/FINE 单拍档和相同帧输入下记录两组结果。
+
+本分支的[快门与 SG1 复测手册](../emulator/experiments/capture/README.md)附带探针源码、A/B 配置、按键采样工具，以及已有的原厂日志、DMA 对照和卡内目录证据。
