@@ -29,6 +29,7 @@ brew install ninja pkg-config glib pixman dtc jpeg-turbo lz4
 | Esc / 鼠标右键 | 逐级返回 |
 | 空格 / F | 半按快门 / 全按两个触点 |
 | Tab / Backspace | 快捷菜单 / 拍摄与回放切换 |
+| W、I、D | 白平衡（WB）、ISO、显示模式切换（DISP） |
 | P、A、S、M、V | 照片程序、光圈优先、快门优先、手动、创意视频模式 |
 | 1、2 | 单拍、连拍驱动选择 |
 

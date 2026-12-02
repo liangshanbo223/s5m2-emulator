@@ -193,6 +193,28 @@ def exercise(camera, boot_timeout, check_tdnr):
     if result[2] == 0x1173:
         osd_page('Lens prompt dismissed', 0, 0x1001)
     camera.screen('01-standby-P', lambda frame: standby_mode(frame) == 'P')
+    # Verify WB (W), ISO (I), and DISP (D) dedicated body buttons from standby.
+    standby_before = camera.lcd()
+    osd_page('White-balance bar opened', 0, 0x1071, 'w')
+    wb_before = camera.screen('01a-wb-bar', lambda frame: pixel(frame, 435, 570) == CYAN)
+    camera.screen('01b-wb-changed',
+                  lambda frame: sum(a != b for a, b in zip(frame, wb_before)) > 1000,
+                  'right', attempts=3)
+    osd_page('White-balance saved', 0, 0x1001, 'ret')
+    osd_page('ISO bar opened', 0, 0x1075, 'i')
+    iso_before = camera.screen('01c-iso-bar', lambda frame: pixel(frame, 435, 570) == CYAN)
+    camera.screen('01d-iso-changed',
+                  lambda frame: sum(a != b for a, b in zip(frame, iso_before)) > 1000,
+                  'right', attempts=3)
+    osd_page('ISO saved', 0, 0x1001, 'ret')
+    camera.screen('01e-disp-hud-off',
+                  lambda frame: sum(a != b for a, b in zip(frame, standby_before)) > 20000,
+                  'd')
+    camera.screen('01f-disp-panel',
+                  lambda frame: max(pixel(frame, 480, 320)) < 40,
+                  'd')
+    # Cycle DISP back to normal live-view standby before continuing menu checks.
+    camera.screen('01g-disp-restored', lambda frame: standby_mode(frame) == 'P', 'd', attempts=4)
     camera.screen('02-open-menu', menu_visible, 'ret')
     if not row_focused(camera.lcd()):
         # The first right press can move focus from the category column to the page column.

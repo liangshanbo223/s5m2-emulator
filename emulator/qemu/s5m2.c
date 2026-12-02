@@ -1576,7 +1576,6 @@ typedef struct S5M2SensorTiming {
     int64_t frame_start_ns;
     S5M2VmiCompare vmi[2];
     S5M2SgSignal sg[4];
-    bool invert_sg_test;
     uint32_t regs[S5M2_SENTOP_SIZE / sizeof(uint32_t)];
     uint32_t running;
 } S5M2SensorTiming;
@@ -3662,7 +3661,7 @@ static void s5m2_sg_pulse(S5M2SensorTiming *timing, unsigned channel,
     uint64_t period = lines * columns;
     uint64_t width = (regs[S5M2_SG_VDOW / 4] & 0x1ff) * columns;
     uint64_t position = sg->delay_lines * columns;
-    bool first_falls = !!(regs[S5M2_SG_CTL1 / 4] & BIT(16)) ^ timing->invert_sg_test;
+    bool first_falls = !(regs[S5M2_SG_CTL1 / 4] & BIT(16));
 
     if (regs[S5M2_SG_CTL4 / 4] & BIT(8)) {
         width = regs[S5M2_SG_VDOWCYC / 4] & 0x1ff;
@@ -4614,7 +4613,6 @@ static void s5m2_create_sensor_banks(S5M2MachineState *s, MemoryRegion *sysmem)
 
     if (getenv("S5M2_SENSOR_SYNC")) {
         timing->machine = s;
-        timing->invert_sg_test = getenv("S5M2_TEST_SG_INVERT") != NULL;
         timer_init_ns(&timing->frame, QEMU_CLOCK_VIRTUAL,
                       s5m2_sensor_frame, s);
         for (unsigned i = 0; i < ARRAY_SIZE(timing->vmi); i++) {

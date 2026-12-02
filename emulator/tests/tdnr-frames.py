@@ -248,7 +248,8 @@ def check_sg_edges(q):
         assert status() == 0
         assert not (q('readl 0xd000214') & (1 << (181 % 32)))
 
-    for channel, polarity, width in ((0, 0, 25), (1, 1, 10)):
+    # CTL1 bit 16 = 1 is a positive pulse (rising first); 0 is negative (falling first).
+    for channel, polarity, width in ((0, 1, 25), (1, 0, 10)):
         base = 0x16000800 + 0x100 * channel
         for offset, value in ((0x0c, polarity << 16), (0x18, 100),
                               (0x28, 50), (0x1c, width), (0, 1)):
