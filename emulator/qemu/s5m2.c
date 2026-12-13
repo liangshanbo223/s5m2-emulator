@@ -7354,6 +7354,24 @@ static const MemoryRegionOps s5m2_lens_gpio_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/* Five GPIO planes, including the banks used by the shutter motor. */
+static bool s5m2_gpio_word(hwaddr off)
+{
+    return off >= 0x1000 && off <= 0x1460 && (off & 0xff) <= 0x60 &&
+           (off & 3) == 0;
+}
+
+static void s5m2_gpio_cold_reset(void *opaque)
+{
+    unsigned plane;
+
+    for (plane = 0x1000; plane <= 0x1400; plane += 0x100) {
+        memset(s5m2_doorbell_ram + plane, 0, 0x64);
+    }
+    stl_le_p(s5m2_doorbell_ram + 0x1330, 0xbb);
+    stl_le_p(s5m2_doorbell_ram + 0x1430, 0x33);
+}
+
 static uint64_t s5m2_doorbell_read(void *opaque, hwaddr off, unsigned size)
 {
     S5M2MachineState *ms = opaque;
@@ -7375,6 +7393,9 @@ static uint64_t s5m2_doorbell_read(void *opaque, hwaddr off, unsigned size)
         }
     }
     memcpy(&v, s5m2_doorbell_ram + off, size);
+    if (ms->loader1_board && (off == 0x101c || off == 0x1030)) {
+        v = off == 0x101c ? 0x0ff9 : 0x0f7f;
+    }
     if (ms->camera_key_inputs) {
         switch (off) {
         case 0x1018:
@@ -7425,6 +7446,13 @@ static uint64_t s5m2_doorbell_read(void *opaque, hwaddr off, unsigned size)
             v = deposit64(v, i ? 4 : 0, 1, !inserted);
         }
     }
+    /* External switches drive inputs only. */
+    if (ms->loader1_board && (off == 0x101c || off == 0x1030)) {
+        uint32_t ddr = ldl_le_p(s5m2_doorbell_ram + off + 0x100);
+        uint32_t latch = ldl_le_p(s5m2_doorbell_ram + off);
+
+        v = (v & ~ddr) | (latch & ddr);
+    }
     if (off >= S5M2_SSG_DELAY_TRIGGER &&
         off < S5M2_SSG_DELAY_TRIGGER +
               S5M2_SSG_DELAY_CHANNELS * S5M2_SSG_DELAY_STRIDE &&
@@ -7443,6 +7471,12 @@ static void s5m2_doorbell_write(void *opaque, hwaddr off, uint64_t val, unsigned
         return;
     }
     s5m2_shutter_gpio_write(&ms->shutter, off, val, size);
+    if (ms->loader1_board && size == 4 && s5m2_gpio_word(off)) {
+        uint16_t mask = val >> 16;
+        uint16_t old = lduw_le_p(s5m2_doorbell_ram + off);
+
+        val = (old & ~mask) | (val & mask);
+    }
     memcpy(s5m2_doorbell_ram + off, &val, size);
 
     if (off == S5M2_DOORBELL_OFF && (val & 1) && ms && !ms->loader1_board) {
@@ -8139,6 +8173,9 @@ static void s5m2_init(MachineState *machine)
 
     memory_region_init_io(&s->doorbell_mr, OBJECT(s), &s5m2_doorbell_ops, s,
                           "s5m2.doorbell", 0x10000);
+    if (loader1_board) {
+        qemu_register_reset(s5m2_gpio_cold_reset, s);
+    }
     s->camera_key_inputs = getenv("S5M2_KEYS") != NULL;
     if (s->camera_key_inputs) {
         memory_region_init_io(&s->lens_gpio, OBJECT(s), &s5m2_lens_gpio_ops,
@@ -8782,6 +8819,7 @@ static void s5m2_machine_finalize(Object *obj)
 {
     S5M2MachineState *s = S5M2_MACHINE(obj);
 
+    qemu_unregister_reset(s5m2_gpio_cold_reset, s);
     for (unsigned ch = 0; ch < ARRAY_SIZE(s->imaging_timer); ch++) {
         s5m2_tick_destroy(&s->imaging_timer[ch]);
     }
